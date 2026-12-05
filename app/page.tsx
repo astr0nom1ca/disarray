@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   SignInButton,
   SignUpButton,
@@ -10,15 +11,29 @@ import {
   useUser,
 } from '@clerk/nextjs';
 import { syncUserToSupabase } from '@/lib/syncUser';
+import { createLobby, joinLobby } from '@/lib/lobby';
 
-export default function HomePage() {
+function LobbyEntryContent() {
   const { user, isLoaded, isSignedIn } = useUser();
   const { openSignIn } = useClerk();
+  const router = useRouter();
+  const searchParams = useSearchParams();
 
   const [roomCode, setRoomCode] = useState('');
   const [guestName, setGuestName] = useState('');
   const [isSynced, setIsSynced] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
+  // Pre-fill PIN if opened via invite link (?join=ABCDEF)
+  useEffect(() => {
+    const inviteCode = searchParams.get('join');
+    if (inviteCode) {
+      setRoomCode(inviteCode.trim().toUpperCase().slice(0, 6));
+    }
+  }, [searchParams]);
+
+  // Sync Clerk user to Supabase profiles table
   useEffect(() => {
     if (isLoaded && user && !isSynced) {
       syncUserToSupabase({
@@ -31,42 +46,56 @@ export default function HomePage() {
     }
   }, [isLoaded, user, isSynced]);
 
-  const handleCreateLobby = () => {
+  const handleCreateLobby = async () => {
+    setError(null);
+
     if (!isSignedIn || !user) {
       openSignIn();
       return;
     }
 
-    const hostIdentity = {
-      id: user.id,
-      name: user.username || user.firstName || user.fullName || 'Host',
-    };
-
-    console.log('Creating lobby as host:', hostIdentity);
-    // Next: generate unique 6-char room_code, insert into Supabase `rooms` with host_id = user.id,
-    // insert host into `room_players`, and route to /room/[code]
+    try {
+      setIsSubmitting(true);
+      const displayName =
+        user.username || user.firstName || user.fullName || 'Host';
+      const { roomCode: newCode } = await createLobby({
+        profileId: user.id,
+        displayName,
+      });
+      router.push(`/room/${newCode}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create lobby.');
+      setIsSubmitting(false);
+    }
   };
 
-  const handleJoinLobby = (e: React.FormEvent) => {
+  const handleJoinLobby = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError(null);
+
     const cleanCode = roomCode.trim().toUpperCase();
     if (cleanCode.length < 6) return;
 
-    const playerIdentity =
-      isSignedIn && user
-        ? {
-            type: 'user' as const,
-            id: user.id,
-            name: user.username || user.firstName || user.fullName || 'Player',
-          }
-        : {
-            type: 'guest' as const,
-            id: null,
-            name: guestName.trim() || 'Guest Player',
-          };
+    try {
+      setIsSubmitting(true);
+      const identity =
+        isSignedIn && user
+          ? {
+              profileId: user.id,
+              displayName:
+                user.username || user.firstName || user.fullName || 'Player',
+            }
+          : {
+              profileId: null,
+              displayName: guestName.trim() || 'Guest Player',
+            };
 
-    console.log('Joining room:', cleanCode, 'as:', playerIdentity);
-    // Next: verify room exists in Supabase `rooms`, add player to `room_players`, and route to /room/[code]
+      const { roomCode: joinedCode } = await joinLobby(cleanCode, identity);
+      router.push(`/room/${joinedCode}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to join lobby.');
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -99,11 +128,18 @@ export default function HomePage() {
             Think Fast. Score Big.
           </h1>
           <p className="mt-2 text-sm text-zinc-400">
-            Join a friend&apos;s room as a guest with a PIN, or sign in to host your own lobby.
+            Join a friend&apos;s room as a guest with a PIN, or sign in to host
+            your own lobby.
           </p>
         </div>
 
         <div className="flex w-full flex-col gap-5 rounded-2xl border border-zinc-800 bg-zinc-900 p-8 shadow-xl">
+          {error && (
+            <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-center text-xs font-medium text-red-400">
+              {error}
+            </div>
+          )}
+
           {/* Guest Nickname Input */}
           <Show when="signed-out">
             <div>
@@ -136,8 +172,9 @@ export default function HomePage() {
           {/* Primary Action: Create a Lobby */}
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={handleCreateLobby}
-            className="w-full rounded-xl bg-amber-400 py-3.5 text-base font-bold text-zinc-950 transition hover:bg-amber-300"
+            className="w-full rounded-xl bg-amber-400 py-3.5 text-base font-bold text-zinc-950 transition hover:bg-amber-300 disabled:opacity-50"
           >
             {isSignedIn ? 'Create a Lobby' : 'Sign In to Create a Lobby'}
           </button>
@@ -162,7 +199,7 @@ export default function HomePage() {
             />
             <button
               type="submit"
-              disabled={roomCode.trim().length < 6}
+              disabled={roomCode.trim().length < 6 || isSubmitting}
               className="rounded-xl bg-zinc-800 px-6 py-3 font-bold text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
             >
               Join
@@ -183,11 +220,26 @@ export default function HomePage() {
                   sign up
                 </button>
               </SignUpButton>{' '}
-              to track your career stats, customize your profile, and host lobbies.
+              to track your career stats, customize your profile, and host
+              lobbies.
             </p>
           </div>
         </Show>
       </div>
     </main>
+  );
+}
+
+export default function HomePage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-400">
+          Loading...
+        </main>
+      }
+    >
+      <LobbyEntryContent />
+    </Suspense>
   );
 }

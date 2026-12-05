@@ -6,10 +6,10 @@ export const player = defineType({
   type: 'document',
   fields: [
     defineField({
-      name: 'supabaseUserId',
-      title: 'Supabase User UUID',
+      name: 'clerkUserId',
+      title: 'Clerk User ID',
       type: 'string',
-      description: 'Matches auth.users.id in Supabase',
+      description: 'Matches Clerk user.id (e.g., user_2abc...)',
       validation: (rule) => rule.required(),
     }),
     defineField({

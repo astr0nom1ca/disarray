@@ -9,42 +9,45 @@ export interface SyncableUser {
 }
 
 export async function syncUserToSupabase(user: SyncableUser) {
-  const displayName =
+  const clerkName =
     user.username?.trim() ||
-    user.fullName?.trim() ||
     user.firstName?.trim() ||
-    'Anonymous Player';
+    user.fullName?.trim() ||
+    null;
+
+  const fallbackHandle = `Player_${Math.floor(1000 + Math.random() * 9000)}`;
+  const displayName = clerkName || fallbackHandle;
 
   const { data: existing, error: selectError } = await supabase
     .from('profiles')
-    .select('id')
+    .select('id, display_name, has_custom_name')
     .eq('id', user.id)
     .maybeSingle();
 
   if (selectError) {
     console.error('Failed to check profile in Supabase:', selectError.message);
-    return { ok: false, error: selectError };
+    return { ok: false, profile: null };
   }
 
   if (existing) {
-    return { ok: true, created: false };
+    return { ok: true, profile: existing };
   }
 
-  const { error: insertError } = await supabase
+  const { data: created, error: insertError } = await supabase
     .from('profiles')
-    .upsert(
-      {
-        id: user.id,
-        display_name: displayName,
-        avatar_url: user.imageUrl,
-      },
-      { onConflict: 'id', ignoreDuplicates: true }
-    );
+    .insert({
+      id: user.id,
+      display_name: displayName,
+      avatar_url: user.imageUrl,
+      has_custom_name: Boolean(clerkName),
+    })
+    .select('id, display_name, has_custom_name')
+    .single();
 
   if (insertError) {
     console.error('Failed to insert profile into Supabase:', insertError.message);
-    return { ok: false, error: insertError };
+    return { ok: false, profile: null };
   }
 
-  return { ok: true, created: true };
+  return { ok: true, profile: created };
 }
